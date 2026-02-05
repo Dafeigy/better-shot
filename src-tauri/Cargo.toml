@@ -31,15 +31,10 @@ tauri-plugin-screenshots = "2"
 tauri-plugin-store = "2"
 tauri-plugin-autostart = "2"
 xcap = "0.8"
+arboard = "3.2.0"
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.56", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
 
-[target.'cfg(target_os = "macos")'.dependencies]
-objc2 = "0.6"
-objc2-app-kit = "0.3"
-objc2-audio-toolbox = { version = "0.3", features = ["AudioServices"] }
-objc2-core-foundation = "0.3"
-objc2-core-graphics = "0.3"
-objc2-core-image = "0.3"
-objc2-foundation = "0.3"
-objc2-vision = "0.3"
+
 
 

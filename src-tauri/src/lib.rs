@@ -32,6 +32,12 @@ fn set_macos_accessory_mode() {
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
 }
 
+/// Sets up the app for Windows platform
+#[cfg(target_os = "windows")]
+fn set_windows_app_mode() {
+    // Windows specific setup if needed
+}
+
 /// Shows the main application window (creates it if needed, shows if hidden)
 fn show_main_window(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(window) = app.get_webview_window("main") {
@@ -80,9 +86,23 @@ pub fn run() {
             // Set accessory mode on macOS to hide Dock icon and Cmd+Tab entry
             #[cfg(target_os = "macos")]
             set_macos_accessory_mode();
+            
+            // Set up app mode for Windows
+            #[cfg(target_os = "windows")]
+            set_windows_app_mode();
 
             // Enable autostart by default (user can disable in settings)
             #[cfg(target_os = "macos")]
+            {
+                use tauri_plugin_autostart::ManagerExt;
+                let autostart_manager = app.autolaunch();
+                // Only enable if not already enabled (don't override user preference)
+                if !autostart_manager.is_enabled().unwrap_or(false) {
+                    let _ = autostart_manager.enable();
+                }
+            }
+            
+            #[cfg(target_os = "windows")]
             {
                 use tauri_plugin_autostart::ManagerExt;
                 let autostart_manager = app.autolaunch();
@@ -117,52 +137,57 @@ pub fn run() {
             });
 
             let overlay = WebviewWindowBuilder::new(
-                app,
-                "quick-overlay",
-                WebviewUrl::App("index.html?overlay=1".into()),
-            )
-            .title("Better Shot – Quick Overlay")
-            .inner_size(360.0, 240.0)
-            .resizable(true)
-            .decorations(true)
-            .visible(false)
-            .build()?;
+            app,
+            "quick-overlay",
+            WebviewUrl::App("index.html?overlay=1".into()),
+        )
+        .title("Better Shot – Quick Overlay")
+        .inner_size(360.0, 240.0)
+        .resizable(true)
+        .decorations(true)
+        .visible(false)
+        .build()?;
 
-            let overlay_clone = overlay.clone();
-            overlay.on_window_event(move |event| {
-                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                    if let Err(e) = overlay_clone.hide() {
-                        eprintln!("Failed to hide overlay window: {}", e);
-                    }
-                    api.prevent_close();
+        let overlay_clone = overlay.clone();
+        overlay.on_window_event(move |event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if let Err(e) = overlay_clone.hide() {
+                    eprintln!("Failed to hide overlay window: {}", e);
                 }
-            });
-
-            #[cfg(target_os = "macos")]
-            {
-                use objc2::msg_send;
-                use objc2_app_kit::NSWindow;
-
-                overlay
-                    .with_webview(|webview| {
-                        let ns_window = webview.ns_window();
-                        if ns_window.is_null() {
-                            return;
-                        }
-                        let ns_window = unsafe { &*ns_window.cast::<NSWindow>() };
-
-                        unsafe {
-                            let collection_behavior: usize = 1 << 7;
-                            let current: usize = msg_send![ns_window, collectionBehavior];
-                            let new_behavior = current | collection_behavior;
-                            let _: () = msg_send![ns_window, setCollectionBehavior: new_behavior];
-
-                            let _: () = msg_send![ns_window, setHidesOnDeactivate: false];
-                            let _: () = msg_send![ns_window, setCanHide: false];
-                        }
-                    })
-                    .ok();
+                api.prevent_close();
             }
+        });
+
+        #[cfg(target_os = "macos")]
+        {
+            use objc2::msg_send;
+            use objc2_app_kit::NSWindow;
+
+            overlay
+                .with_webview(|webview| {
+                    let ns_window = webview.ns_window();
+                    if ns_window.is_null() {
+                        return;
+                    }
+                    let ns_window = unsafe { &*ns_window.cast::<NSWindow>() };
+
+                    unsafe {
+                        let collection_behavior: usize = 1 << 7;
+                        let current: usize = msg_send![ns_window, collectionBehavior];
+                        let new_behavior = current | collection_behavior;
+                        let _: () = msg_send![ns_window, setCollectionBehavior: new_behavior];
+
+                        let _: () = msg_send![ns_window, setHidesOnDeactivate: false];
+                        let _: () = msg_send![ns_window, setCanHide: false];
+                    }
+                })
+                .ok();
+        }
+        
+        #[cfg(target_os = "windows")]
+        {
+            // Windows specific overlay window setup if needed
+        }
 
             let open_item = MenuItemBuilder::with_id("open", "Open Better Shot").build(app)?;
 

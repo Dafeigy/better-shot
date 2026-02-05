@@ -3,15 +3,16 @@
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle};
 
 #[cfg(target_os = "macos")]
 use objc2::msg_send;
+
+#[cfg(target_os = "macos")]
 use objc2_app_kit::NSWindow;
 
-use crate::clipboard::{copy_image_to_clipboard, copy_text_to_clipboard};
+use crate::clipboard::{copy_image_to_clipboard};
 use crate::image::{copy_screenshot_to_dir, crop_image, render_image_with_effects, save_base64_image, CropRegion, RenderSettings};
-use crate::ocr::recognize_text_from_image;
 use crate::screenshot::{
     capture_all_monitors as capture_monitors, capture_primary_monitor, MonitorShot,
 };
@@ -141,7 +142,8 @@ pub async fn get_temp_directory() -> Result<String, String> {
         .ok_or_else(|| "Failed to convert temp directory path to string".to_string())
 }
 
-/// Check if screencapture is already running
+/// Check if screencapture is already running (macOS only)
+#[cfg(target_os = "macos")]
 fn is_screencapture_running() -> bool {
     let output = Command::new("pgrep")
         .arg("-x")
@@ -154,8 +156,8 @@ fn is_screencapture_running() -> bool {
     }
 }
 
-/// Check screen recording permission by attempting a minimal test
-/// This helps macOS recognize the permission is already granted
+/// Check screen recording permission by attempting a minimal test (macOS only)
+#[cfg(target_os = "macos")]
 fn check_and_activate_permission() -> Result<(), String> {
     let test_path = std::env::temp_dir().join(format!("bs_test_{}.png", std::process::id()));
 
@@ -196,96 +198,162 @@ fn check_and_activate_permission() -> Result<(), String> {
     }
 }
 
-/// Capture screenshot using macOS native screencapture with interactive selection
+/// Capture screenshot using platform-specific implementation
 /// This properly handles Screen Recording permissions through the system
 #[tauri::command]
 pub async fn native_capture_interactive(save_dir: String) -> Result<String, String> {
-    let _lock = SCREENCAPTURE_LOCK
-        .lock()
-        .map_err(|e| format!("Failed to acquire lock: {}", e))?;
+    #[cfg(target_os = "macos")] {
+        let _lock = SCREENCAPTURE_LOCK
+            .lock()
+            .map_err(|e| format!("Failed to acquire lock: {}", e))?;
 
-    if is_screencapture_running() {
-        return Err("Another screenshot capture is already in progress".to_string());
-    }
+        if is_screencapture_running() {
+            return Err("Another screenshot capture is already in progress".to_string());
+        }
 
-    check_and_activate_permission().map_err(|e| {
-        format!("Permission check failed: {}. Please ensure Screen Recording permission is granted in System Settings > Privacy & Security > Screen Recording.", e)
-    })?;
+        check_and_activate_permission().map_err(|e| {
+            format!("Permission check failed: {}. Please ensure Screen Recording permission is granted in System Settings > Privacy & Security > Screen Recording.", e)
+        })?;
 
-    let filename = generate_filename("screenshot", "png")?;
-    let save_path = PathBuf::from(&save_dir);
-    let screenshot_path = save_path.join(&filename);
-    let path_str = screenshot_path.to_string_lossy().to_string();
+        let filename = generate_filename("screenshot", "png")?;
+        let save_path = PathBuf::from(&save_dir);
+        let screenshot_path = save_path.join(&filename);
+        let path_str = screenshot_path.to_string_lossy().to_string();
 
-    let child = Command::new("screencapture")
-        .arg("-i")
-        .arg("-x")
-        .arg(&path_str)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("Failed to run screencapture: {}", e))?;
+        let child = Command::new("screencapture")
+            .arg("-i")
+            .arg("-x")
+            .arg(&path_str)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("Failed to run screencapture: {}", e))?;
 
-    let output = child
-        .wait_with_output()
-        .map_err(|e| format!("Failed to wait for screencapture: {}", e))?;
+        let output = child
+            .wait_with_output()
+            .map_err(|e| format!("Failed to wait for screencapture: {}", e))?;
 
-    if !output.status.success() {
+        if !output.status.success() {
+            if screenshot_path.exists() {
+                let _ = std::fs::remove_file(&screenshot_path);
+            }
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            if stderr.contains("permission")
+                || stderr.contains("denied")
+                || stderr.contains("not authorized")
+            {
+                return Err("Screen Recording permission required. Please grant permission in System Settings > Privacy & Security > Screen Recording and restart the app.".to_string());
+            }
+            return Err("Screenshot was cancelled or failed".to_string());
+        }
+
         if screenshot_path.exists() {
-            let _ = std::fs::remove_file(&screenshot_path);
+            Ok(path_str)
+        } else {
+            Err("Screenshot was cancelled or failed".to_string())
         }
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        if stderr.contains("permission")
-            || stderr.contains("denied")
-            || stderr.contains("not authorized")
-        {
-            return Err("Screen Recording permission required. Please grant permission in System Settings > Privacy & Security > Screen Recording and restart the app.".to_string());
-        }
-        return Err("Screenshot was cancelled or failed".to_string());
     }
-
-    if screenshot_path.exists() {
+    
+    #[cfg(target_os = "windows")] {
+        // Use xcap for interactive capture on Windows
+        use xcap::Monitor;
+        
+        // For now, capture the primary monitor
+        // TODO: Implement interactive region selection for Windows
+        let monitors = Monitor::all()
+            .map_err(|e| format!("Failed to get monitors: {}", e))?;
+        
+        if monitors.is_empty() {
+            return Err("No monitors available".to_string());
+        }
+        
+        let primary_monitor = monitors.first().ok_or("No primary monitor found")?;
+        let image = primary_monitor.capture_image()
+            .map_err(|e| format!("Failed to capture screen: {}", e))?;
+        
+        let filename = generate_filename("screenshot", "png")?;
+        let save_path = PathBuf::from(&save_dir);
+        let screenshot_path = save_path.join(&filename);
+        let path_str = screenshot_path.to_string_lossy().to_string();
+        
+        image.save(&screenshot_path)
+            .map_err(|e| format!("Failed to save screenshot: {}", e))?;
+        
         Ok(path_str)
-    } else {
-        Err("Screenshot was cancelled or failed".to_string())
+    }
+    
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))] {
+        Err("Interactive capture not supported on this platform".to_string())
     }
 }
 
-/// Capture full screen using macOS native screencapture
+/// Capture full screen using platform-specific implementation
 #[tauri::command]
 pub async fn native_capture_fullscreen(save_dir: String) -> Result<String, String> {
-    let _lock = SCREENCAPTURE_LOCK
-        .lock()
-        .map_err(|e| format!("Failed to acquire lock: {}", e))?;
+    #[cfg(target_os = "macos")] {
+        let _lock = SCREENCAPTURE_LOCK
+            .lock()
+            .map_err(|e| format!("Failed to acquire lock: {}", e))?;
 
-    if is_screencapture_running() {
-        return Err("Another screenshot capture is already in progress".to_string());
+        if is_screencapture_running() {
+            return Err("Another screenshot capture is already in progress".to_string());
+        }
+
+        check_and_activate_permission().map_err(|e| {
+            format!("Permission check failed: {}. Please ensure Screen Recording permission is granted in System Settings > Privacy & Security > Screen Recording.", e)
+        })?;
+
+        let filename = generate_filename("screenshot", "png")?;
+        let save_path = PathBuf::from(&save_dir);
+        let screenshot_path = save_path.join(&filename);
+        let path_str = screenshot_path.to_string_lossy().to_string();
+
+        let status = Command::new("screencapture")
+            .arg("-x")
+            .arg(&path_str)
+            .status()
+            .map_err(|e| format!("Failed to run screencapture: {}", e))?;
+
+        if !status.success() {
+            return Err("Screenshot failed".to_string());
+        }
+
+        if screenshot_path.exists() {
+            Ok(path_str)
+        } else {
+            Err("Screenshot failed".to_string())
+        }
     }
-
-    check_and_activate_permission().map_err(|e| {
-        format!("Permission check failed: {}. Please ensure Screen Recording permission is granted in System Settings > Privacy & Security > Screen Recording.", e)
-    })?;
-
-    let filename = generate_filename("screenshot", "png")?;
-    let save_path = PathBuf::from(&save_dir);
-    let screenshot_path = save_path.join(&filename);
-    let path_str = screenshot_path.to_string_lossy().to_string();
-
-    let status = Command::new("screencapture")
-        .arg("-x")
-        .arg(&path_str)
-        .status()
-        .map_err(|e| format!("Failed to run screencapture: {}", e))?;
-
-    if !status.success() {
-        return Err("Screenshot failed".to_string());
-    }
-
-    if screenshot_path.exists() {
+    
+    #[cfg(target_os = "windows")] {
+        // Use xcap to capture primary monitor
+        use xcap::Monitor;
+        
+        let monitors = Monitor::all()
+            .map_err(|e| format!("Failed to get monitors: {}", e))?;
+        
+        if monitors.is_empty() {
+            return Err("No monitors available".to_string());
+        }
+        
+        let primary_monitor = monitors.first().ok_or("No primary monitor found")?;
+        let image = primary_monitor.capture_image()
+            .map_err(|e| format!("Failed to capture screen: {}", e))?;
+        
+        let filename = generate_filename("screenshot", "png")?;
+        let save_path = PathBuf::from(&save_dir);
+        let screenshot_path = save_path.join(&filename);
+        let path_str = screenshot_path.to_string_lossy().to_string();
+        
+        image.save(&screenshot_path)
+            .map_err(|e| format!("Failed to save screenshot: {}", e))?;
+        
         Ok(path_str)
-    } else {
-        Err("Screenshot failed".to_string())
+    }
+    
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))] {
+        Err("Fullscreen capture not supported on this platform".to_string())
     }
 }
 
@@ -363,93 +431,57 @@ fn fallback_sound_playback() {
 /// Get the current mouse cursor position (for determining which screen to open editor on)
 #[tauri::command]
 pub async fn get_mouse_position() -> Result<(f64, f64), String> {
-    // Use AppleScript to get mouse position - it's the most reliable cross-version approach
-    let output = Command::new("osascript")
-        .arg("-e")
-        .arg("tell application \"System Events\" to return (get position of mouse)")
-        .output()
-        .map_err(|e| format!("Failed to get mouse position: {}", e))?;
+    #[cfg(target_os = "macos")] {
+        // Use AppleScript to get mouse position - it's the most reliable cross-version approach
+        let output = Command::new("osascript")
+            .arg("-e")
+            .arg("tell application \"System Events\" to return (get position of mouse)")
+            .output()
+            .map_err(|e| format!("Failed to get mouse position: {}", e))?;
 
-    if !output.status.success() {
-        return Err("Failed to get mouse position".to_string());
+        if !output.status.success() {
+            return Err("Failed to get mouse position".to_string());
+        }
+
+        let position_str = String::from_utf8_lossy(&output.stdout);
+        let parts: Vec<&str> = position_str.trim().split(", ").collect();
+
+        if parts.len() != 2 {
+            return Err("Invalid mouse position format".to_string());
+        }
+
+        let x: f64 = parts[0]
+            .parse()
+            .map_err(|_| "Failed to parse X coordinate")?;
+        let y: f64 = parts[1]
+            .parse()
+            .map_err(|_| "Failed to parse Y coordinate")?;
+
+        Ok((x, y))
     }
-
-    let position_str = String::from_utf8_lossy(&output.stdout);
-    let parts: Vec<&str> = position_str.trim().split(", ").collect();
-
-    if parts.len() != 2 {
-        return Err("Invalid mouse position format".to_string());
+    
+    #[cfg(target_os = "windows")] {
+        use windows::Win32::Foundation::POINT;
+        use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+        
+        let mut point = POINT { x: 0, y: 0 };
+        let result = unsafe { GetCursorPos(&mut point) };
+        
+        match result {
+            Ok(_) => Ok((point.x as f64, point.y as f64)),
+            Err(_) => Err("Failed to get mouse position".to_string()),
+        }
     }
-
-    let x: f64 = parts[0]
-        .parse()
-        .map_err(|_| "Failed to parse X coordinate")?;
-    let y: f64 = parts[1]
-        .parse()
-        .map_err(|_| "Failed to parse Y coordinate")?;
-
-    Ok((x, y))
+    
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))] {
+        Err("Mouse position detection not supported on this platform".to_string())
+    }
 }
 
-/// Capture specific window using macOS native screencapture
+/// Capture specific window using platform-specific implementation
 #[tauri::command]
 pub async fn native_capture_window(save_dir: String) -> Result<String, String> {
-    let _lock = SCREENCAPTURE_LOCK
-        .lock()
-        .map_err(|e| format!("Failed to acquire lock: {}", e))?;
-
-    if is_screencapture_running() {
-        return Err("Another screenshot capture is already in progress".to_string());
-    }
-
-    check_and_activate_permission().map_err(|e| {
-        format!("Permission check failed: {}. Please ensure Screen Recording permission is granted in System Settings > Privacy & Security > Screen Recording.", e)
-    })?;
-
-    let filename = generate_filename("screenshot", "png")?;
-    let save_path = PathBuf::from(&save_dir);
-    let screenshot_path = save_path.join(&filename);
-    let path_str = screenshot_path.to_string_lossy().to_string();
-
-    let child = Command::new("screencapture")
-        .arg("-w")
-        .arg("-x")
-        .arg(&path_str)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("Failed to run screencapture: {}", e))?;
-
-    let output = child
-        .wait_with_output()
-        .map_err(|e| format!("Failed to wait for screencapture: {}", e))?;
-
-    if !output.status.success() {
-        if screenshot_path.exists() {
-            let _ = std::fs::remove_file(&screenshot_path);
-        }
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        if stderr.contains("permission")
-            || stderr.contains("denied")
-            || stderr.contains("not authorized")
-        {
-            return Err("Screen Recording permission required. Please grant permission in System Settings > Privacy & Security > Screen Recording and restart the app.".to_string());
-        }
-        return Err("Screenshot was cancelled or failed".to_string());
-    }
-
-    if screenshot_path.exists() {
-        Ok(path_str)
-    } else {
-        Err("Screenshot was cancelled or failed".to_string())
-    }
-}
-
-/// Capture region and perform OCR, copying text to clipboard
-#[tauri::command]
-pub async fn native_capture_ocr_region(save_dir: String) -> Result<String, String> {
-    {
+    #[cfg(target_os = "macos")] {
         let _lock = SCREENCAPTURE_LOCK
             .lock()
             .map_err(|e| format!("Failed to acquire lock: {}", e))?;
@@ -461,54 +493,154 @@ pub async fn native_capture_ocr_region(save_dir: String) -> Result<String, Strin
         check_and_activate_permission().map_err(|e| {
             format!("Permission check failed: {}. Please ensure Screen Recording permission is granted in System Settings > Privacy & Security > Screen Recording.", e)
         })?;
-    }
 
-    let filename = generate_filename("ocr_temp", "png")?;
-    let save_path = PathBuf::from(&save_dir);
-    let screenshot_path = save_path.join(&filename);
-    let path_str = screenshot_path.to_string_lossy().to_string();
+        let filename = generate_filename("screenshot", "png")?;
+        let save_path = PathBuf::from(&save_dir);
+        let screenshot_path = save_path.join(&filename);
+        let path_str = screenshot_path.to_string_lossy().to_string();
 
-    let child = Command::new("screencapture")
-        .arg("-i")
-        .arg("-x")
-        .arg(&path_str)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("Failed to run screencapture: {}", e))?;
+        let child = Command::new("screencapture")
+            .arg("-w")
+            .arg("-x")
+            .arg(&path_str)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("Failed to run screencapture: {}", e))?;
 
-    let output = child
-        .wait_with_output()
-        .map_err(|e| format!("Failed to wait for screencapture: {}", e))?;
+        let output = child
+            .wait_with_output()
+            .map_err(|e| format!("Failed to wait for screencapture: {}", e))?;
 
-    if !output.status.success() {
+        if !output.status.success() {
+            if screenshot_path.exists() {
+                let _ = std::fs::remove_file(&screenshot_path);
+            }
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            if stderr.contains("permission")
+                || stderr.contains("denied")
+                || stderr.contains("not authorized")
+            {
+                return Err("Screen Recording permission required. Please grant permission in System Settings > Privacy & Security > Screen Recording and restart the app.".to_string());
+            }
+            return Err("Screenshot was cancelled or failed".to_string());
+        }
+
         if screenshot_path.exists() {
-            let _ = std::fs::remove_file(&screenshot_path);
+            Ok(path_str)
+        } else {
+            Err("Screenshot was cancelled or failed".to_string())
         }
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        if stderr.contains("permission")
-            || stderr.contains("denied")
-            || stderr.contains("not authorized")
+    }
+    
+    #[cfg(target_os = "windows")] {
+        // Use xcap for window capture on Windows
+        use xcap::Monitor;
+        
+        // For now, capture the primary monitor
+        // TODO: Implement window selection for Windows
+        let monitors = Monitor::all()
+            .map_err(|e| format!("Failed to get monitors: {}", e))?;
+        
+        if monitors.is_empty() {
+            return Err("No monitors available".to_string());
+        }
+        
+        let primary_monitor = monitors.first().ok_or("No primary monitor found")?;
+        let image = primary_monitor.capture_image()
+            .map_err(|e| format!("Failed to capture screen: {}", e))?;
+        
+        let filename = generate_filename("screenshot", "png")?;
+        let save_path = PathBuf::from(&save_dir);
+        let screenshot_path = save_path.join(&filename);
+        let path_str = screenshot_path.to_string_lossy().to_string();
+        
+        image.save(&screenshot_path)
+            .map_err(|e| format!("Failed to save screenshot: {}", e))?;
+        
+        Ok(path_str)
+    }
+    
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))] {
+        Err("Window capture not supported on this platform".to_string())
+    }
+}
+
+/// Capture region and perform OCR, copying text to clipboard
+#[tauri::command]
+pub async fn native_capture_ocr_region(_save_dir: String) -> Result<String, String> {
+    #[cfg(target_os = "macos")] {
         {
-            return Err("Screen Recording permission required. Please grant permission in System Settings > Privacy & Security > Screen Recording and restart the app.".to_string());
+            let _lock = SCREENCAPTURE_LOCK
+                .lock()
+                .map_err(|e| format!("Failed to acquire lock: {}", e))?;
+
+            if is_screencapture_running() {
+                return Err("Another screenshot capture is already in progress".to_string());
+            }
+
+            check_and_activate_permission().map_err(|e| {
+                format!("Permission check failed: {}. Please ensure Screen Recording permission is granted in System Settings > Privacy & Security > Screen Recording.", e)
+            })?;
         }
-        return Err("Screenshot was cancelled or failed".to_string());
+
+        let filename = generate_filename("ocr_temp", "png")?;
+        let save_path = PathBuf::from(&save_dir);
+        let screenshot_path = save_path.join(&filename);
+        let path_str = screenshot_path.to_string_lossy().to_string();
+
+        let child = Command::new("screencapture")
+            .arg("-i")
+            .arg("-x")
+            .arg(&path_str)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("Failed to run screencapture: {}", e))?;
+
+        let output = child
+            .wait_with_output()
+            .map_err(|e| format!("Failed to wait for screencapture: {}", e))?;
+
+        if !output.status.success() {
+            if screenshot_path.exists() {
+                let _ = std::fs::remove_file(&screenshot_path);
+            }
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            if stderr.contains("permission")
+                || stderr.contains("denied")
+                || stderr.contains("not authorized")
+            {
+                return Err("Screen Recording permission required. Please grant permission in System Settings > Privacy & Security > Screen Recording and restart the app.".to_string());
+            }
+            return Err("Screenshot was cancelled or failed".to_string());
+        }
+
+        if !screenshot_path.exists() {
+            return Err("Screenshot was cancelled or failed".to_string());
+        }
+
+        play_screenshot_sound().await.ok();
+
+        let recognized_text = recognize_text_from_image(&path_str)
+            .map_err(|e| format!("OCR failed: {}", e))?;
+
+        copy_text_to_clipboard(&recognized_text)
+            .map_err(|e| format!("Failed to copy text to clipboard: {}", e))?;
+
+        let _ = std::fs::remove_file(&screenshot_path);
+
+        Ok(recognized_text)
     }
-
-    if !screenshot_path.exists() {
-        return Err("Screenshot was cancelled or failed".to_string());
+    
+    #[cfg(target_os = "windows")] {
+        // OCR not implemented for Windows yet
+        Err("OCR is not supported on Windows at this time".to_string())
     }
-
-    play_screenshot_sound().await.ok();
-
-    let recognized_text = recognize_text_from_image(&path_str)
-        .map_err(|e| format!("OCR failed: {}", e))?;
-
-    copy_text_to_clipboard(&recognized_text)
-        .map_err(|e| format!("Failed to copy text to clipboard: {}", e))?;
-
-    let _ = std::fs::remove_file(&screenshot_path);
-
-    Ok(recognized_text)
+    
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))] {
+        Err("OCR not supported on this platform".to_string())
+    }
 }
