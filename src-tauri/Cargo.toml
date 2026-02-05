@@ -32,14 +32,10 @@ tauri-plugin-store = "2"
 tauri-plugin-autostart = "2"
 xcap = "0.8"
 
-[target.'cfg(target_os = "macos")'.dependencies]
-objc2 = "0.6"
-objc2-app-kit = "0.3"
-objc2-audio-toolbox = { version = "0.3", features = ["AudioServices"] }
-objc2-core-foundation = "0.3"
-objc2-core-graphics = "0.3"
-objc2-core-image = "0.3"
-objc2-foundation = "0.3"
-objc2-vision = "0.3"
+[target.'cfg(target_os = "linux")'.dependencies]
+# Linux-specific dependencies for clipboard and screenshot operations
+# Note: These are used via CLI commands, no Rust crates needed
+# The xcap crate already supports Linux for screen capture
 
-
+# Optional: Add Linux clipboard crates if needed
+# x11-clipboard = "0.8"

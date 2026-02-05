@@ -18,50 +18,8 @@ use commands::{
     native_capture_ocr_region, play_screenshot_sound, render_image_with_effects_rust, save_edited_image,
 };
 
-use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{WebviewUrl, WebviewWindowBuilder};
 
-/// Sets the app to be an "accessory" application on macOS.
-/// This hides the Dock icon and removes the app from Cmd+Tab.
-#[cfg(target_os = "macos")]
-fn set_macos_accessory_mode() {
-    use objc2::{MainThreadMarker};
-    use objc2_app_kit::{NSApp, NSApplicationActivationPolicy};
-
-    let mtm = MainThreadMarker::new().unwrap();
-    let app = NSApp(mtm);
-    app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
-}
-
-/// Shows the main application window (creates it if needed, shows if hidden)
-fn show_main_window(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
-    if let Some(window) = app.get_webview_window("main") {
-        // Window exists, just show and focus it
-        let _ = window.show();
-        let _ = window.set_focus();
-    } else {
-        // Create new window (shouldn't happen normally as we create on startup)
-        let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-            .title("Better Shot")
-            .inner_size(1200.0, 800.0)
-            .min_inner_size(800.0, 600.0)
-            .center()
-            .resizable(true)
-            .decorations(true)
-            .build()?;
-
-        // Handle close request - hide instead of quit
-        let window_clone = window.clone();
-        window.on_window_event(move |event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                if let Err(e) = window_clone.hide() {
-                    eprintln!("Failed to hide window: {}", e);
-                }
-                api.prevent_close();
-            }
-        });
-    }
-    Ok(())
-}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -76,10 +34,7 @@ pub fn run() {
         ))
         .setup(|app| {
             use tauri::menu::{ MenuBuilder, MenuItemBuilder, PredefinedMenuItem};
-
-            // Set accessory mode on macOS to hide Dock icon and Cmd+Tab entry
-            #[cfg(target_os = "macos")]
-            set_macos_accessory_mode();
+            use tauri::Wry;
 
             // Enable autostart by default (user can disable in settings)
             #[cfg(target_os = "macos")]
@@ -92,8 +47,7 @@ pub fn run() {
                 }
             }
 
-            // Create the main window but keep it hidden initially
-            // This allows the React frontend to run and set up event listeners
+            // Create the main window
             let window =
                 WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                     .title("Better Shot")
@@ -102,8 +56,11 @@ pub fn run() {
                     .center()
                     .resizable(true)
                     .decorations(true)
-                    .visible(false) // Start hidden
                     .build()?;
+
+            // Show the main window
+            let _ = window.show();
+            let _ = window.set_focus();
 
             // Handle close request - hide instead of quit
             let window_clone = window.clone();
@@ -138,32 +95,6 @@ pub fn run() {
                 }
             });
 
-            #[cfg(target_os = "macos")]
-            {
-                use objc2::msg_send;
-                use objc2_app_kit::NSWindow;
-
-                overlay
-                    .with_webview(|webview| {
-                        let ns_window = webview.ns_window();
-                        if ns_window.is_null() {
-                            return;
-                        }
-                        let ns_window = unsafe { &*ns_window.cast::<NSWindow>() };
-
-                        unsafe {
-                            let collection_behavior: usize = 1 << 7;
-                            let current: usize = msg_send![ns_window, collectionBehavior];
-                            let new_behavior = current | collection_behavior;
-                            let _: () = msg_send![ns_window, setCollectionBehavior: new_behavior];
-
-                            let _: () = msg_send![ns_window, setHidesOnDeactivate: false];
-                            let _: () = msg_send![ns_window, setCanHide: false];
-                        }
-                    })
-                    .ok();
-            }
-
             let open_item = MenuItemBuilder::with_id("open", "Open Better Shot").build(app)?;
 
             let capture_region_item =
@@ -187,57 +118,25 @@ pub fn run() {
                 .accelerator("CommandOrControl+Q")
                 .build(app)?;
 
-            let menu = MenuBuilder::new(app)
-                .items(&[
-                    &open_item,
-                    &PredefinedMenuItem::separator(app)?,
-                    &capture_region_item,
-                    &capture_screen_item,
-                    &capture_window_item,
-                    &capture_ocr_item,
-                    &PredefinedMenuItem::separator(app)?,
-                    &preferences_item,
-                    &PredefinedMenuItem::separator(app)?,
-                    &quit_item,
-                ])
+            let separator1 = PredefinedMenuItem::separator(app)?;
+            let separator2 = PredefinedMenuItem::separator(app)?;
+            let separator3 = PredefinedMenuItem::separator(app)?;
+
+            let menu_items: Vec<&dyn tauri::menu::IsMenuItem<Wry>> = vec![
+                &open_item,
+                &separator1,
+                &capture_region_item,
+                &capture_screen_item,
+                &capture_window_item,
+                &capture_ocr_item,
+                &separator2,
+                &preferences_item,
+                &separator3,
+                &quit_item,
+            ];
+            let _menu = MenuBuilder::new(app)
+                .items(&menu_items)
                 .build()?;
-            let _tray = tauri::tray::TrayIconBuilder::new()
-                .menu(&menu)
-                .icon(app.default_window_icon().unwrap().clone())
-                .tooltip("Better Shot")
-                .on_menu_event(move |app, event| {
-                    match event.id().as_ref() {
-                        "open" => {
-                            if let Err(e) = show_main_window(app) {
-                                eprintln!("Failed to show window: {}", e);
-                            }
-                        }
-                        "capture_region" => {
-                            let _ = app.emit("capture-triggered", ());
-                        }
-                        "capture_screen" => {
-                            let _ = app.emit("capture-fullscreen", ());
-                        }
-                        "capture_window" => {
-                            let _ = app.emit("capture-window", ());
-                        }
-                        "capture_ocr" => {
-                            let _ = app.emit("capture-ocr", ());
-                        }
-                        "preferences" => {
-                            if let Err(e) = show_main_window(app) {
-                                eprintln!("Failed to show window: {}", e);
-                            } else {
-                                let _ = app.emit("open-preferences", ());
-                            }
-                        }
-                        "quit" => {
-                            app.exit(0);
-                        }
-                        _ => {}
-                    }
-                })
-                .build(app)?;
 
             Ok(())
         })

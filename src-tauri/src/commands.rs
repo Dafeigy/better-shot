@@ -5,10 +5,6 @@ use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use tauri::{AppHandle, Manager};
 
-#[cfg(target_os = "macos")]
-use objc2::msg_send;
-use objc2_app_kit::NSWindow;
-
 use crate::clipboard::{copy_image_to_clipboard, copy_text_to_clipboard};
 use crate::image::{copy_screenshot_to_dir, crop_image, render_image_with_effects, save_base64_image, CropRegion, RenderSettings};
 use crate::ocr::recognize_text_from_image;
@@ -20,28 +16,9 @@ use crate::utils::{generate_filename, get_desktop_path};
 static SCREENCAPTURE_LOCK: Mutex<()> = Mutex::new(());
 
 #[tauri::command]
-pub async fn move_window_to_active_space(app_handle: AppHandle) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    {
-        let window = app_handle
-            .get_webview_window("main")
-            .ok_or("Main window not found")?;
-
-        window
-            .with_webview(|webview| {
-                let ns_window = webview.ns_window();
-                if ns_window.is_null() {
-                    return;
-                }
-                let ns_window = unsafe { &*ns_window.cast::<NSWindow>() };
-                let current: usize = unsafe { msg_send![ns_window, collectionBehavior] };
-                let move_to_active_space: usize = 1 << 1;
-                let new_behavior = current | move_to_active_space;
-                let _: () = unsafe { msg_send![ns_window, setCollectionBehavior: new_behavior] };
-                let _: () = unsafe { msg_send![ns_window, orderFrontRegardless] };
-            })
-            .map_err(|e| e.to_string())?;
-    }
+pub async fn move_window_to_active_space(_app_handle: AppHandle) -> Result<(), String> {
+    // Linux does not have the concept of "active space" like macOS
+    // This function is a no-op on Linux
     Ok(())
 }
 
@@ -196,7 +173,7 @@ fn check_and_activate_permission() -> Result<(), String> {
     }
 }
 
-/// Capture screenshot using macOS native screencapture with interactive selection
+/// Capture screenshot using native screencapture with interactive selection
 /// This properly handles Screen Recording permissions through the system
 #[tauri::command]
 pub async fn native_capture_interactive(save_dir: String) -> Result<String, String> {
@@ -252,7 +229,7 @@ pub async fn native_capture_interactive(save_dir: String) -> Result<String, Stri
     }
 }
 
-/// Capture full screen using macOS native screencapture
+/// Capture full screen using native screencapture
 #[tauri::command]
 pub async fn native_capture_fullscreen(save_dir: String) -> Result<String, String> {
     let _lock = SCREENCAPTURE_LOCK
@@ -391,7 +368,7 @@ pub async fn get_mouse_position() -> Result<(f64, f64), String> {
     Ok((x, y))
 }
 
-/// Capture specific window using macOS native screencapture
+/// Capture specific window using native screencapture
 #[tauri::command]
 pub async fn native_capture_window(save_dir: String) -> Result<String, String> {
     let _lock = SCREENCAPTURE_LOCK
