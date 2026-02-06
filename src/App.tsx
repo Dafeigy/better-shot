@@ -366,7 +366,9 @@ function App() {
     // setMode("editing");
   }, []);
 
-
+  const handle_ocr_placeholder = ()=>{
+    console.log("Coming soon...")
+  }
   const handleCapture = useCallback(async (captureMode: CaptureMode = "region") => {
     const now = Date.now();
     if (now - lastCaptureTimeRef.current < 600) {
@@ -786,7 +788,8 @@ function App() {
                 Region
               </Button>
               <Button
-                onClick={() => handleCapture("ocr")}
+                // onClick={() => handleCapture("ocr")}
+                onClick={() => handle_ocr_placeholder()}
                 disabled={isCapturing}
                 variant="cta"
                 size="lg"
